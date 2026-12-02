@@ -1,10 +1,22 @@
-"""BK7258JPRG打包工具 - 主界面（页面骨架）"""
+"""BK7258JPRG打包工具 - 主界面"""
 
+import os
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
+
+from PIL import Image
 
 APP_TITLE = "BK7258JPRG打包工具"
 APP_VERSION = "v0.1.0"
+
+JPEG_EXTS = {".jpg", ".jpeg"}
+MAX_JPEG_BYTES = 96 * 1024
+
+SIZE_STEP = 32
+SIZE_MAX = 1024
+SIZE_PRESETS = tuple(str(v) for v in range(SIZE_STEP, SIZE_MAX + 1, SIZE_STEP))
+DEFAULT_SIZE = (256, 256)
+DEFAULT_QUALITY = 90
 
 
 class JpegPackApp(tk.Tk):
@@ -38,13 +50,25 @@ class JpegPackApp(tk.Tk):
         )
         style.configure("Body.TFrame", background="#f4f6f8")
         style.configure(
-            "Placeholder.TLabel",
+            "Field.TLabel",
             background="#f4f6f8",
-            foreground="#7b8794",
-            font=("Microsoft YaHei UI", 11),
+            foreground="#2d3748",
+            font=("Microsoft YaHei UI", 10, "bold"),
         )
         style.configure(
             "Status.TLabel", background="#e8edf2", foreground="#4a5568", padding=(10, 4)
+        )
+        style.configure(
+            "Action.TButton",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            padding=(20, 8),
+            background="#2f6fed",
+            foreground="#ffffff",
+        )
+        style.map(
+            "Action.TButton",
+            background=[("active", "#245bc4"), ("disabled", "#9aa9bd")],
+            foreground=[("disabled", "#eef2f7")],
         )
 
     def _build_page(self):
@@ -62,12 +86,268 @@ class JpegPackApp(tk.Tk):
         status.pack(fill=tk.X, side=tk.BOTTOM)
         self.status_bar = status
 
-        # 内容区（后续功能面板在此扩展）
-        body = ttk.Frame(self, style="Body.TFrame", padding=24)
+        # 内容区
+        body = ttk.Frame(self, style="Body.TFrame", padding=20)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text="打包功能区域", style="Placeholder.TLabel").pack(
-            expand=True
+
+        ttk.Label(body, text="图片目录", style="Field.TLabel").grid(
+            row=0, column=0, sticky=tk.W, pady=4
         )
+        self.dir_var = tk.StringVar()
+        ttk.Entry(body, textvariable=self.dir_var, state="readonly").grid(
+            row=0, column=1, sticky="ew", padx=10, pady=4
+        )
+        ttk.Button(body, text="浏览...", command=self._choose_dir).grid(
+            row=0, column=2, pady=4
+        )
+
+        ttk.Label(body, text="输出目录", style="Field.TLabel").grid(
+            row=1, column=0, sticky=tk.W, pady=4
+        )
+        self.out_dir_var = tk.StringVar()
+        ttk.Entry(body, textvariable=self.out_dir_var, state="readonly").grid(
+            row=1, column=1, sticky="ew", padx=10, pady=4
+        )
+        ttk.Button(body, text="浏览...", command=self._choose_out_dir).grid(
+            row=1, column=2, pady=4
+        )
+
+        ttk.Label(body, text="输出尺寸", style="Field.TLabel").grid(
+            row=2, column=0, sticky=tk.W, pady=4
+        )
+        size_row = ttk.Frame(body, style="Body.TFrame")
+        size_row.grid(row=2, column=1, columnspan=2, sticky=tk.W, pady=4)
+        self.width_var = tk.StringVar(value=str(DEFAULT_SIZE[0]))
+        self.height_var = tk.StringVar(value=str(DEFAULT_SIZE[1]))
+        self._last_size = DEFAULT_SIZE
+        ttk.Label(
+            size_row, text="宽", background="#f4f6f8", foreground="#2d3748"
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.width_box = ttk.Combobox(
+            size_row, textvariable=self.width_var, values=SIZE_PRESETS, width=8
+        )
+        self.width_box.pack(side=tk.LEFT)
+        ttk.Label(
+            size_row, text="×", background="#f4f6f8", foreground="#2d3748"
+        ).pack(side=tk.LEFT, padx=6)
+        ttk.Label(
+            size_row, text="高", background="#f4f6f8", foreground="#2d3748"
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.height_box = ttk.Combobox(
+            size_row, textvariable=self.height_var, values=SIZE_PRESETS, width=8
+        )
+        self.height_box.pack(side=tk.LEFT)
+        for box in (self.width_box, self.height_box):
+            box.bind("<<ComboboxSelected>>", self._on_size_change)
+            box.bind("<FocusOut>", self._on_size_change)
+        ttk.Label(
+            size_row,
+            text="32–1024，且为 32 的倍数",
+            background="#f4f6f8",
+            foreground="#7b8794",
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        ttk.Label(body, text="图片质量", style="Field.TLabel").grid(
+            row=3, column=0, sticky=tk.W, pady=4
+        )
+        quality_row = ttk.Frame(body, style="Body.TFrame")
+        quality_row.grid(row=3, column=1, columnspan=2, sticky="ew", pady=4)
+        self.quality_var = tk.IntVar(value=DEFAULT_QUALITY)
+        ttk.Scale(
+            quality_row,
+            from_=10,
+            to=100,
+            orient=tk.HORIZONTAL,
+            variable=self.quality_var,
+            command=self._on_quality_change,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.quality_label = ttk.Label(
+            quality_row,
+            text=f"{DEFAULT_QUALITY}%",
+            background="#f4f6f8",
+            foreground="#2d3748",
+            width=5,
+        )
+        self.quality_label.pack(side=tk.LEFT, padx=(10, 0))
+
+        body.columnconfigure(1, weight=1)
+
+        self.hint_var = tk.StringVar(value="请选择存放 JPG 图片的目录")
+        ttk.Label(
+            body,
+            textvariable=self.hint_var,
+            background="#f4f6f8",
+            foreground="#7b8794",
+        ).grid(row=4, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+
+        ttk.Button(
+            body, text="开始输出", command=self._start_output, style="Action.TButton"
+        ).grid(row=5, column=0, columnspan=3, sticky=tk.W, pady=(16, 0))
+
+    def _on_quality_change(self, value):
+        self.quality_label.configure(text=f"{round(float(value))}%")
+
+    def _on_size_change(self, event=None):
+        width = self._parse_size_value(self.width_var.get())
+        height = self._parse_size_value(self.height_var.get())
+        if width is None or height is None:
+            messagebox.showwarning(
+                "尺寸无效",
+                "宽和高必须是 32 的倍数，且范围 32–1024。",
+                parent=self,
+            )
+            self.width_var.set(str(self._last_size[0]))
+            self.height_var.set(str(self._last_size[1]))
+            return
+        self._last_size = (width, height)
+        self.width_var.set(str(width))
+        self.height_var.set(str(height))
+
+    @staticmethod
+    def _parse_size_value(text):
+        text = text.strip()
+        if not text.isdigit():
+            return None
+        value = int(text)
+        if value < SIZE_STEP or value > SIZE_MAX or value % SIZE_STEP:
+            return None
+        return value
+
+    def _choose_out_dir(self):
+        path = filedialog.askdirectory(title="选择输出目录")
+        if not path:
+            return
+        self.out_dir_var.set(path)
+        self.set_status(f"输出目录：{path}")
+
+    def _start_output(self):
+        src = self.dir_var.get().strip()
+        out = self.out_dir_var.get().strip()
+        if not src:
+            messagebox.showwarning("提示", "请先选择图片目录。", parent=self)
+            return
+        if not out:
+            messagebox.showwarning("提示", "请先选择输出目录。", parent=self)
+            return
+        if os.path.normcase(os.path.abspath(src)) == os.path.normcase(
+            os.path.abspath(out)
+        ):
+            messagebox.showwarning(
+                "提示", "输出目录不能与图片目录相同。", parent=self
+            )
+            return
+
+        width = self._parse_size_value(self.width_var.get())
+        height = self._parse_size_value(self.height_var.get())
+        if width is None or height is None:
+            messagebox.showwarning(
+                "尺寸无效", "宽和高必须是 32 的倍数，且范围 32–1024。", parent=self
+            )
+            return
+        quality = int(round(float(self.quality_var.get())))
+
+        names = sorted(
+            n for n in os.listdir(src) if os.path.splitext(n)[1].lower() in JPEG_EXTS
+        )
+        if not names:
+            messagebox.showwarning(
+                "提示", "图片目录中没有可输出的 JPG 图片。", parent=self
+            )
+            return
+
+        total = len(names)
+        for index, name in enumerate(names, 1):
+            self.set_status(f"正在输出 {index}/{total}：{name}")
+            self.update_idletasks()
+            src_path = os.path.join(src, name)
+            out_path = os.path.join(out, os.path.splitext(name)[0] + ".jpg")
+            try:
+                with Image.open(src_path) as image:
+                    # 原图无论大小一律直接拉伸到目标尺寸
+                    output = image.convert("RGB").resize(
+                        (width, height), Image.Resampling.LANCZOS
+                    )
+                output.save(
+                    out_path,
+                    "JPEG",
+                    quality=quality,
+                    subsampling=1,  # 4:2:2
+                    optimize=False,  # 标准 Huffman 表
+                    progressive=False,  # SOF0 baseline
+                )
+            except (OSError, ValueError) as exc:
+                messagebox.showerror(
+                    "输出失败", f"处理图片失败：{name}\n{exc}", parent=self
+                )
+                self.set_status("输出失败")
+                return
+
+            size = os.path.getsize(out_path)
+            if size > MAX_JPEG_BYTES:
+                os.remove(out_path)
+                messagebox.showerror(
+                    "输出图片过大",
+                    f"{name} 输出大小为 {size / 1024:.1f} KB，超过 96 KB 限制。\n"
+                    "请降低图片质量或者分辨率。",
+                    parent=self,
+                )
+                self.set_status("输出失败：输出图片超过 96 KB")
+                return
+
+        messagebox.showinfo(
+            "输出完成", f"共输出 {total} 张 JPG 图片到：\n{out}", parent=self
+        )
+        self.set_status(f"输出完成：共 {total} 张")
+
+    def _choose_dir(self):
+        path = filedialog.askdirectory(title="选择 JPG 图片目录")
+        if not path:
+            return
+
+        ok, jpg_count, bad_files = self._scan_jpeg_dir(path)
+        if not ok:
+            messagebox.showwarning(
+                "目录不可用",
+                self._build_invalid_reason(path, jpg_count, bad_files),
+                parent=self,
+            )
+            self.dir_var.set("")
+            self.hint_var.set("请选择存放 JPG 图片的目录")
+            self.set_status("目录不可用")
+            return
+
+        self.dir_var.set(path)
+        self.hint_var.set(f"共 {jpg_count} 张 JPG 图片")
+        self.set_status(f"已选择目录：{path}")
+
+    @staticmethod
+    def _scan_jpeg_dir(path):
+        """扫描目录，返回 (是否全部为 JPG, JPG 数量, 非 JPG 文件名列表)。"""
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return False, 0, []
+
+        jpg_count = 0
+        bad_files = []
+        for name in names:
+            if os.path.isdir(os.path.join(path, name)):
+                continue
+            if os.path.splitext(name)[1].lower() in JPEG_EXTS:
+                jpg_count += 1
+            else:
+                bad_files.append(name)
+
+        return jpg_count > 0 and not bad_files, jpg_count, bad_files
+
+    @staticmethod
+    def _build_invalid_reason(path, jpg_count, bad_files):
+        if jpg_count == 0 and not bad_files:
+            return f"目录不可用：该目录中没有 JPG 图片。\n\n{path}"
+        shown = "\n".join(bad_files[:10])
+        if len(bad_files) > 10:
+            shown += f"\n... 等共 {len(bad_files)} 个文件"
+        return f"目录不可用：该目录中存在非 JPG 文件。\n\n{shown}\n\n{path}"
 
     def set_status(self, text):
         self.status_bar.configure(text=text)

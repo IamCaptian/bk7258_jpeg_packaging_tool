@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import struct
 import tkinter as tk
 import zlib
@@ -27,6 +28,14 @@ SIZE_MAX = 1024
 SIZE_PRESETS = tuple(str(v) for v in range(SIZE_STEP, SIZE_MAX + 1, SIZE_STEP))
 DEFAULT_SIZE = (256, 256)
 DEFAULT_QUALITY = 90
+
+
+def natural_sort_key(name):
+    """按文件名中的数字大小排序，如 2.jpg < 10.jpg。"""
+    return [
+        (0, int(part)) if part.isdigit() else (1, part.lower())
+        for part in re.split(r"(\d+)", name)
+    ]
 
 
 def build_bin_file(jpegs, width, height, out_path, fps=BIN_FPS):
@@ -295,7 +304,8 @@ class JpegPackApp(tk.Tk):
         quality = int(round(float(self.quality_var.get())))
 
         names = sorted(
-            n for n in os.listdir(src) if os.path.splitext(n)[1].lower() in JPEG_EXTS
+            (n for n in os.listdir(src) if os.path.splitext(n)[1].lower() in JPEG_EXTS),
+            key=natural_sort_key,
         )
         if not names:
             messagebox.showwarning(

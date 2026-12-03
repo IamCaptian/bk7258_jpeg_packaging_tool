@@ -76,6 +76,76 @@ def build_bin_file(jpegs, width, height, out_path, fps=BIN_FPS):
     return total_size
 
 
+def to_c_identifier(text):
+    """将名字转成合法的 C 标识符片段。"""
+    ident = re.sub(r"[^0-9A-Za-z]+", "_", text).strip("_").lower()
+    if not ident:
+        ident = "anim"
+    if ident[0].isdigit():
+        ident = "_" + ident
+    return ident
+
+
+def format_c_array(data):
+    """按每行 8 字节格式化为 C 数组初始化内容。"""
+    lines = []
+    for start in range(0, len(data), 8):
+        chunk = data[start:start + 8]
+        lines.append("    " + ", ".join(f"0x{byte:02X}" for byte in chunk) + ",")
+    return lines
+
+
+def build_c_files(bin_path, out_dir):
+    """读取 bin 并生成 anim_bin_<name>.c / .h，返回 (c 文件名, h 文件名)。"""
+    ident = to_c_identifier(os.path.splitext(os.path.basename(bin_path))[0])
+    symbol = f"g_anim_bin_{ident}"
+    c_name = f"anim_bin_{ident}.c"
+    h_name = f"anim_bin_{ident}.h"
+    guard = f"__ANIM_BIN_{ident.upper()}_H__"
+
+    with open(bin_path, "rb") as fp:
+        data = fp.read()
+
+    c_lines = [
+        f"/* {c_name} —— 自动生成，请勿手改 */",
+        f'#include "{h_name}"',
+        "",
+        "/* 完整 bin：32B header + 帧表 + JPEG 帧数据，必须 4 字节对齐 */",
+        f"const uint8_t {symbol}[] __attribute__((aligned(4))) = {{",
+        "    /* 前 32 字节就是 bin 头 */",
+    ]
+    c_lines += format_c_array(data[:BIN_HEADER_SIZE])
+    c_lines.append("    /* 后面是帧表和 JPEG 字节，原样照抄 bin 文件 */")
+    c_lines += format_c_array(data[BIN_HEADER_SIZE:])
+    c_lines += [
+        "};",
+        "",
+        f"const uint32_t {symbol}_size = sizeof({symbol});",
+        "",
+    ]
+
+    h_lines = [
+        f"/* {h_name} —— 自动生成，请勿手改 */",
+        f"#ifndef {guard}",
+        f"#define {guard}",
+        "",
+        "#include <stdint.h>",
+        "",
+        f"extern const uint8_t {symbol}[];",
+        f"extern const uint32_t {symbol}_size;",
+        "",
+        "#endif",
+        "",
+    ]
+
+    with open(os.path.join(out_dir, c_name), "w", encoding="utf-8", newline="\n") as fp:
+        fp.write("\n".join(c_lines))
+    with open(os.path.join(out_dir, h_name), "w", encoding="utf-8", newline="\n") as fp:
+        fp.write("\n".join(h_lines))
+
+    return c_name, h_name
+
+
 class JpegPackApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -363,17 +433,19 @@ class JpegPackApp(tk.Tk):
         bin_path = os.path.join(out, bin_name)
         try:
             build_bin_file(jpegs, width, height, bin_path)
+            c_name, h_name = build_c_files(bin_path, out)
         except OSError as exc:
             messagebox.showerror(
-                "输出失败", f"生成 bin 文件失败：\n{exc}", parent=self
+                "输出失败", f"生成 bin/C 文件失败：\n{exc}", parent=self
             )
-            self.set_status("输出失败：无法写入 bin 文件")
+            self.set_status("输出失败：无法写入 bin/C 文件")
             return
 
         bin_size = os.path.getsize(bin_path) / 1024
         messagebox.showinfo(
             "输出完成",
-            f"共输出 {total} 张 JPG 图片，并生成 {bin_name}（{bin_size:.1f} KB）。\n\n"
+            f"共输出 {total} 张 JPG 图片，并生成：\n"
+            f"{bin_name}（{bin_size:.1f} KB）\n{c_name}\n{h_name}\n\n"
             f"输出目录：{out}",
             parent=self,
         )

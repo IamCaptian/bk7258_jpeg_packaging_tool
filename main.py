@@ -1,7 +1,10 @@
 """BK7258JPRG打包工具 - 主界面"""
 
+import io
 import os
+import struct
 import tkinter as tk
+import zlib
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image
@@ -12,11 +15,56 @@ APP_VERSION = "v0.1.0"
 JPEG_EXTS = {".jpg", ".jpeg"}
 MAX_JPEG_BYTES = 96 * 1024
 
+BIN_MAGIC = 0x4E49424A  # 'JBIN' (小端字节 4A 42 49 4E)
+BIN_VERSION = 1
+BIN_FPS = 25
+BIN_FLAGS = 0x0003  # bit0=YUV422, bit1=baseline
+BIN_HEADER_SIZE = 32
+BIN_FRAME_ALIGN = 4
+
 SIZE_STEP = 32
 SIZE_MAX = 1024
 SIZE_PRESETS = tuple(str(v) for v in range(SIZE_STEP, SIZE_MAX + 1, SIZE_STEP))
 DEFAULT_SIZE = (256, 256)
 DEFAULT_QUALITY = 90
+
+
+def build_bin_file(jpegs, width, height, out_path, fps=BIN_FPS):
+    """按帧资源格式将 JPEG 字节序列写入 bin 文件，返回文件总长度。"""
+    frame_count = len(jpegs)
+    data_start = BIN_HEADER_SIZE + frame_count * 8
+    offsets = []
+    payload = bytearray()
+
+    for data in jpegs:
+        offsets.append((data_start + len(payload), len(data)))
+        payload += data
+        payload += b"\x00" * (-len(data) % BIN_FRAME_ALIGN)
+
+    total_size = data_start + len(payload)
+    header = struct.pack(
+        "<IHHHHHHHHIII",
+        BIN_MAGIC,
+        BIN_VERSION,
+        data_start,
+        width,
+        height,
+        frame_count,
+        fps,
+        BIN_FLAGS,
+        0,  # reserved
+        total_size,
+        zlib.crc32(payload) & 0xFFFFFFFF,
+        0,  # reserved2
+    )
+    table = b"".join(struct.pack("<II", offset, size) for offset, size in offsets)
+
+    with open(out_path, "wb") as fp:
+        fp.write(header)
+        fp.write(table)
+        fp.write(payload)
+
+    return total_size
 
 
 class JpegPackApp(tk.Tk):
@@ -256,6 +304,7 @@ class JpegPackApp(tk.Tk):
             return
 
         total = len(names)
+        jpegs = []
         for index, name in enumerate(names, 1):
             self.set_status(f"正在输出 {index}/{total}：{name}")
             self.update_idletasks()
@@ -267,8 +316,9 @@ class JpegPackApp(tk.Tk):
                     output = image.convert("RGB").resize(
                         (width, height), Image.Resampling.LANCZOS
                     )
+                buf = io.BytesIO()
                 output.save(
-                    out_path,
+                    buf,
                     "JPEG",
                     quality=quality,
                     subsampling=1,  # 4:2:2
@@ -282,22 +332,42 @@ class JpegPackApp(tk.Tk):
                 self.set_status("输出失败")
                 return
 
-            size = os.path.getsize(out_path)
-            if size > MAX_JPEG_BYTES:
-                os.remove(out_path)
+            data = buf.getvalue()
+            if len(data) > MAX_JPEG_BYTES:
                 messagebox.showerror(
                     "输出图片过大",
-                    f"{name} 输出大小为 {size / 1024:.1f} KB，超过 96 KB 限制。\n"
+                    f"{name} 输出大小为 {len(data) / 1024:.1f} KB，超过 96 KB 限制。\n"
                     "请降低图片质量或者分辨率。",
                     parent=self,
                 )
                 self.set_status("输出失败：输出图片超过 96 KB")
                 return
 
+            with open(out_path, "wb") as fp:
+                fp.write(data)
+            jpegs.append(data)
+
+        self.set_status("正在生成 bin 文件...")
+        self.update_idletasks()
+        bin_name = os.path.basename(os.path.normpath(out)) + ".bin"
+        bin_path = os.path.join(out, bin_name)
+        try:
+            build_bin_file(jpegs, width, height, bin_path)
+        except OSError as exc:
+            messagebox.showerror(
+                "输出失败", f"生成 bin 文件失败：\n{exc}", parent=self
+            )
+            self.set_status("输出失败：无法写入 bin 文件")
+            return
+
+        bin_size = os.path.getsize(bin_path) / 1024
         messagebox.showinfo(
-            "输出完成", f"共输出 {total} 张 JPG 图片到：\n{out}", parent=self
+            "输出完成",
+            f"共输出 {total} 张 JPG 图片，并生成 {bin_name}（{bin_size:.1f} KB）。\n\n"
+            f"输出目录：{out}",
+            parent=self,
         )
-        self.set_status(f"输出完成：共 {total} 张")
+        self.set_status(f"输出完成：{total} 张，{bin_name} {bin_size:.1f} KB")
 
     def _choose_dir(self):
         path = filedialog.askdirectory(title="选择 JPG 图片目录")
